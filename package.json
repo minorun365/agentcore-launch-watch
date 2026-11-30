@@ -1,0 +1,20 @@
+{
+  "name": "agentcore-launch-watch",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "scripts": {
+    "build": "rm -rf build && uv pip install -q --target build --python-platform aarch64-manylinux2014 --python-version 3.13 --only-binary=:all: boto3 && cp lambda/handler.py lambda/report.py lambda/page_head.html build/",
+    "synth": "npm run build && cdk synth",
+    "deploy": "npm run build && cdk deploy",
+    "destroy": "cdk destroy"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.9",
+    "aws-cdk": "2.1149.0",
+    "aws-cdk-lib": "2.274.0",
+    "constructs": "^10.4.5",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  }
+}
