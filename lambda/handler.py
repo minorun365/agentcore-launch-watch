@@ -46,7 +46,9 @@ REGIONS = os.environ.get("REGIONS", "us-east-1,us-east-2,us-west-1,us-west-2,ap-
 END_DATE = os.environ.get("END_DATE", "")  # YYYY-MM-DD（JST）。空なら止まらない
 SES_REGION = os.environ.get("SES_REGION", "us-west-2")
 JST = datetime.timezone(datetime.timedelta(hours=9))
-SERVICES = ["bedrock-agentcore-control", "bedrock-agentcore"]
+SERVICES = ["bedrock-agentcore-control", "bedrock-agentcore"]  # リージョンごとに DNS と List 操作を確かめる対象
+# SDK の API 定義は bedrock で始まる全サービス（bedrock・bedrock-runtime・bedrock-agent・bedrock-data-automation など、新設のサービスも含む）を比べる
+MODEL_PREFIX = re.compile(r"^botocore/data/(bedrock[a-z0-9-]*)/")
 UA = "agentcore-launch-watch/1.0 (+https://github.com/minorun365/agentcore-launch-watch)"
 STATE_KEY = "state/latest.json"
 FAIL_ALERT_AFTER = 3
@@ -59,6 +61,7 @@ ssm = boto3.client("ssm", region_name="us-east-1")
 PAGES = {
     "docs:regions": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agentcore-regions.html",
     "docs:history": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/doc-history.html",
+    "docs:bedrock-history": "https://docs.aws.amazon.com/bedrock/latest/userguide/doc-history.html",
 }
 FEEDS = {
     "whats-new": "https://aws.amazon.com/about-aws/whats-new/recent/feed/",
@@ -74,7 +77,7 @@ RELEASE_FEEDS = {
 PYPI = ["bedrock-agentcore", "bedrock-agentcore-starter-toolkit", "strands-agents", "botocore"]
 KEYWORD = re.compile(r"agent\s*core|agentcore", re.I)
 # Bedrock は本文に出る記事が多すぎるので、題に出たものだけ拾う
-TITLE_KEYWORD = re.compile(r"agent\s*core|agentcore|bedrock", re.I)
+TITLE_KEYWORD = re.compile(r"agent\s*core|agentcore|bedrock|\bnova\b", re.I)
 
 
 def get(url, timeout=20):
@@ -102,29 +105,34 @@ def src_iam():
     resources = sorted(set(re.findall(r"bedrock-agentcore:\$\{Region\}:\$\{Account\}:([a-z0-9-]+)", page)))
     if len(actions) < 50:
         raise ValueError(f"IAM ページの読み取りが少なすぎる（{len(actions)} 件）")
-    return {"actions": actions, "resource_types": resources}
+    # Bedrock 本体（サービスの接頭辞 bedrock）。モデル・Guardrails・Knowledge Bases・Flows・Data Automation などが同居する
+    page = get("https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonbedrock.html").decode()
+    b_actions = sorted(set(re.findall(r"bedrock:([A-Z][A-Za-z0-9]+)", page)))
+    b_resources = sorted(set(re.findall(r"bedrock:\$\{Region\}:\$\{Account\}:([a-z0-9-]+)", page)))
+    if len(b_actions) < 100:
+        raise ValueError(f"Bedrock の IAM ページの読み取りが少なすぎる（{len(b_actions)} 件）")
+    return {"actions": actions, "resource_types": resources, "bedrock_actions": b_actions, "bedrock_resource_types": b_resources}
 
 
 def load_models(state_prev):
     """PyPI の最新 botocore から AgentCore の API 定義を取り出し、/tmp に置く。版が同じなら前回の展開を使う。"""
     meta = json.loads(get("https://pypi.org/pypi/botocore/json"))
     ver = meta["info"]["version"]
-    root = f"/tmp/botocore-data-{ver}"
+    root = f"/tmp/botocore-data-v2-{ver}"
     if not os.path.isdir(root):
         wheel = next(u for u in meta["urls"] if u["packagetype"] == "bdist_wheel")
         z = zipfile.ZipFile(io.BytesIO(get(wheel["url"], timeout=60)))
         for name in z.namelist():
-            for svc in SERVICES:
-                if name.startswith(f"botocore/data/{svc}/"):
-                    dest = os.path.join(root, name[len("botocore/data/"):])
-                    os.makedirs(os.path.dirname(dest), exist_ok=True)
-                    data = z.read(name)
-                    if dest.endswith(".gz"):
-                        data, dest = gzip.decompress(data), dest[:-3]
-                    with open(dest, "wb") as f:
-                        f.write(data)
+            if MODEL_PREFIX.match(name):
+                dest = os.path.join(root, name[len("botocore/data/"):])
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                data = z.read(name)
+                if dest.endswith(".gz"):
+                    data, dest = gzip.decompress(data), dest[:-3]
+                with open(dest, "wb") as f:
+                    f.write(data)
     models = {}
-    for svc in SERVICES:
+    for svc in sorted(os.listdir(root)):
         vdir = os.path.join(root, svc)
         if not os.path.isdir(vdir):
             continue
@@ -189,8 +197,13 @@ def src_ssm():
         regions += [x["Value"] for x in page["Parameters"]]
     services = []
     for page in p.paginate(Path="/aws/service/global-infrastructure/services"):
-        services += [x["Value"] for x in page["Parameters"] if KEYWORD.search(x["Value"])]
-    return {"agentcore_regions": sorted(regions), "services": sorted(set(services))}
+        services += [x["Value"] for x in page["Parameters"]]
+    bedrock_regions = []
+    for page in p.paginate(Path="/aws/service/global-infrastructure/services/bedrock/regions"):
+        bedrock_regions += [x["Value"] for x in page["Parameters"]]
+    return {"agentcore_regions": sorted(regions), "services": sorted(set(s for s in services if KEYWORD.search(s))),
+            "bedrock_services": sorted(set(s for s in services if "bedrock" in s.lower())),
+            "bedrock_regions": sorted(bedrock_regions)}
 
 
 # ---- リージョンごと ----
@@ -205,7 +218,8 @@ def probe_region(region, data_root, models):
         except OSError:
             out["dns"][svc] = "none"
     try:
-        cfn = boto3.client("cloudformation", region_name=region)
+        # 一覧が数十ページに分かれ、絞り込み（Throttling）に当たりやすいので再試行を手厚くする
+        cfn = boto3.client("cloudformation", region_name=region, config=Config(retries={"max_attempts": 10, "mode": "adaptive"}))
         names, token = [], None
         while True:
             kw = {"Visibility": "PUBLIC", "Type": "RESOURCE", "Filters": {"TypeNamePrefix": "AWS::BedrockAgentCore::"}}
@@ -219,6 +233,20 @@ def probe_region(region, data_root, models):
         out["cfn_types"] = sorted(names)
     except Exception as e:  # noqa: BLE001
         out["cfn_types"] = f"error:{type(e).__name__}"
+    try:
+        names, token = [], None
+        while True:
+            kw = {"Visibility": "PUBLIC", "Type": "RESOURCE", "Filters": {"TypeNamePrefix": "AWS::Bedrock::"}}
+            if token:
+                kw["NextToken"] = token
+            r = cfn.list_types(**kw)
+            names += [t["TypeName"] for t in r.get("TypeSummaries", [])]
+            token = r.get("NextToken")
+            if not token:
+                break
+        out["cfn_bedrock_types"] = sorted(names)
+    except Exception as e:  # noqa: BLE001
+        out["cfn_bedrock_types"] = f"error:{getattr(e, 'response', {}).get('Error', {}).get('Code') or type(e).__name__}"
     sess = botocore.session.get_session()
     sess.get_component("data_loader").search_paths.insert(0, data_root)
     cfg = Config(retries={"max_attempts": 1}, connect_timeout=5, read_timeout=10)
@@ -365,9 +393,16 @@ def diff_state(old, new):
     if "iam" in g_new and "iam" in g_old:
         setdiff("IAM の操作名・条件キー",g_old["iam"]["actions"], g_new["iam"]["actions"])
         setdiff("IAM リソースの種類", g_old["iam"]["resource_types"], g_new["iam"]["resource_types"])
+        if "bedrock_actions" in g_old["iam"] and "bedrock_actions" in g_new["iam"]:
+            setdiff("Bedrock の IAM 操作名・条件キー", g_old["iam"]["bedrock_actions"], g_new["iam"]["bedrock_actions"])
+            setdiff("Bedrock の IAM リソースの種類", g_old["iam"]["bedrock_resource_types"], g_new["iam"]["bedrock_resource_types"])
     if "models" in g_new and "models" in g_old:
         for svc, m in g_new["models"].items():
-            o = g_old["models"].get(svc, {"operations": {}, "enums": {}})
+            if svc not in g_old["models"]:
+                if g_old.get("model_services_v2"):  # 見張りを広げた後に botocore へ新しく出たサービス
+                    changes.append(f"SDK 新しいサービス {svc} 追加: {', '.join(sorted(m['operations']))}")
+                continue  # 見張りを広げた直後の初回は控えに無いだけなので通知しない
+            o = g_old["models"][svc]
             setdiff(f"SDK {svc} の操作", o["operations"].keys(), m["operations"].keys())
             for op, spec in m["operations"].items():
                 if op in o["operations"]:
@@ -380,6 +415,9 @@ def diff_state(old, new):
     if "ssm" in g_new and "ssm" in g_old:
         setdiff("提供リージョン（公開パラメータ）", g_old["ssm"]["agentcore_regions"], g_new["ssm"]["agentcore_regions"])
         setdiff("AgentCore 系のサービス名", g_old["ssm"]["services"], g_new["ssm"]["services"])
+        if "bedrock_services" in g_old["ssm"] and "bedrock_services" in g_new["ssm"]:
+            setdiff("Bedrock 系のサービス名（公開パラメータ）", g_old["ssm"]["bedrock_services"], g_new["ssm"]["bedrock_services"])
+            setdiff("Bedrock の提供リージョン（公開パラメータ）", g_old["ssm"]["bedrock_regions"], g_new["ssm"]["bedrock_regions"])
     if "feeds" in g_new and "feeds" in g_old:
         for k, items in g_new["feeds"].items():
             for link, it in items.items():
@@ -415,6 +453,8 @@ def diff_state(old, new):
                 changes.append(f"[{region}] {svc} のエンドポイント: {ro['dns'].get(svc)} → {v}")
         if isinstance(rn["cfn_types"], list) and isinstance(ro["cfn_types"], list):
             setdiff(f"[{region}] CloudFormation の種類", ro["cfn_types"], rn["cfn_types"])
+        if isinstance(rn.get("cfn_bedrock_types"), list) and isinstance(ro.get("cfn_bedrock_types"), list):
+            setdiff(f"[{region}] CloudFormation の Bedrock の種類", ro["cfn_bedrock_types"], rn["cfn_bedrock_types"])
         for op, v in rn["ops"].items():
             prev = ro["ops"].get(op, "（未定義）")
             if prev != v:
@@ -517,7 +557,7 @@ def keep_known_urls(text, known):
 def summarize(changes, recent=()):
     cands = "\n".join(f"- [{a['src']}] 公開 {a['published']} {a['title']} {a['link']}" for a in recent)
     prompt = (
-        "あなたは AWS の新機能ウォッチャーです。以下は Amazon Bedrock AgentCore と Bedrock のモデル提供状況の情報源を前回の確認と比べた差分です。"
+        "あなたは AWS の新機能ウォッチャーです。以下は Amazon Bedrock AgentCore と Bedrock 全般（モデル・API・IAM・CloudFormation・ドキュメント）の情報源を前回の確認と比べた差分です。"
         "スマホで読む人向けに、日本語で要約してください。\n"
         "形式：1行目は一番大事な変化を40字以内の見出しにする（句点なし。ページの題とメールの件名になる）。続く行でその要点を1〜2文で説明する。続けて「新機能の兆し」「新しいモデル（Converse 用の bedrock-runtime と OpenAI 互換の Mantle のどちらで、どのリージョンか）」「リージョン別の状況（米国4つと東京・大阪の違いを必ず明記）」"
         "「その他の更新」の見出しで箇条書き（各見出しにつき3項目まで。多ければまとめる）。差分に無いことは推測で書かず、推測は「推測：」と付ける。"
@@ -637,6 +677,7 @@ def handler(event, context):
         ver, data_root, models = load_models(old)
         new["global"]["botocore"] = ver
         new["global"]["models"] = {k: summarize_model(v) for k, v in models.items()}
+        new["global"]["model_services_v2"] = True
         fails["models"] = 0
     except Exception as e:  # noqa: BLE001
         new["errors"]["models"] = f"{type(e).__name__}: {e}"[:300]

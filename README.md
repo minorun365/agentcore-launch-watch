@@ -1,22 +1,23 @@
 # agentcore-launch-watch
 
-agentcore-launch-watch は、Amazon Bedrock AgentCore と Bedrock のモデルについて、新機能の兆しを定期的に見張るサーバーレスアプリです。AWS の公開情報を5分おきに集めて前回と比べ、新しい API・権限・リージョン・モデルが現れたら、Bedrock の Claude が日本語で要約してメールで知らせます。新機能は発表の前に SDK の API 定義や IAM の権限一覧へ先に出ることが多いため、発表より早く気づくことを狙っています。
+agentcore-launch-watch は、Amazon Bedrock AgentCore を中心に、Bedrock 全般（モデル・API・権限・CloudFormation）について、新機能の兆しを定期的に見張るサーバーレスアプリです。AWS の公開情報を5分おきに集めて前回と比べ、新しい API・権限・リージョン・モデルが現れたら、Bedrock の Claude が日本語で要約してメールで知らせます。新機能は発表の前に SDK の API 定義や IAM の権限一覧へ先に出ることが多いため、発表より早く気づくことを狙っています。
 
 ## 見張る情報源
 
 全体では次の情報源を見ます。
 
-- IAM の Service Authorization Reference に載る、操作名・条件キー・リソースの種類
-- PyPI の最新 botocore に入っている bedrock-agentcore-control と bedrock-agentcore の API 定義
-- AgentCore の開発者ガイドのリージョン表と更新履歴
-- What's New・AWS News Blog・Machine Learning Blog の RSS のうち AgentCore か Bedrock に触れた記事
+- IAM の Service Authorization Reference に載る、AgentCore（bedrock-agentcore）と Bedrock（bedrock）の操作名・条件キー・リソースの種類
+- PyPI の最新 botocore に入っている、名前が bedrock で始まる全サービスの API 定義（bedrock・bedrock-runtime・bedrock-agent・bedrock-agentcore・bedrock-data-automation など。新しく出たサービスも知らせる）
+- AgentCore の開発者ガイドのリージョン表と更新履歴、Bedrock のユーザーガイドの更新履歴
+- Systems Manager の公開パラメータ上の Bedrock 系サービス名と、Bedrock の提供リージョン
+- What's New・AWS News Blog・Machine Learning Blog の RSS のうち AgentCore・Bedrock・Nova に触れた記事
 - AgentCore の SDK・starter toolkit・サンプル・Strands Agents の GitHub リリースと PyPI のバージョン
 
 リージョンごとには次の項目を比べます。リージョンは設定で変えられ、既定は米国の4リージョンと東京・大阪です。
 
 - Systems Manager の公開パラメータ上の提供有無
 - エンドポイントの DNS
-- CloudFormation の AWS::BedrockAgentCore リソースの種類
+- CloudFormation の AWS::BedrockAgentCore と AWS::Bedrock のリソースの種類
 - 最新の API 定義にある、引数なしで呼べる List 系操作を実際に呼んだ結果
 - Bedrock の基盤モデル、システム定義の推論プロファイル、OpenAI 互換の Mantle エンドポイントのモデル一覧
 
