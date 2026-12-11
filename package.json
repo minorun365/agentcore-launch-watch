@@ -4,7 +4,7 @@
   "type": "module",
   "license": "Apache-2.0",
   "scripts": {
-    "build": "rm -rf build && uv pip install -q --target build --python-platform aarch64-manylinux2014 --python-version 3.13 --only-binary=:all: boto3 && cp lambda/handler.py lambda/report.py lambda/page_head.html build/",
+    "build": "rm -rf build && uv pip install -q --target build --python-platform aarch64-manylinux2014 --python-version 3.13 --only-binary=:all: boto3 && cp lambda/handler.py lambda/report.py lambda/mailview.py lambda/page_head.html build/",
     "synth": "npm run build && cdk synth",
     "deploy": "npm run build && cdk deploy",
     "destroy": "cdk destroy"

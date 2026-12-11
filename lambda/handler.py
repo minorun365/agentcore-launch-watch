@@ -29,6 +29,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
+import mailview
 import report
 
 import boto3
@@ -472,21 +473,6 @@ def diff_state(old, new):
     return changes
 
 
-def region_matrix(state):
-    regions = state.get("regions", {})
-    ops = sorted({op for r in regions.values() for op in r.get("ops", {})})
-    avail = set(state.get("global", {}).get("ssm", {}).get("agentcore_regions", []))
-    head = "".join(f"<th>{r}</th>" for r in REGIONS)
-    rows = ["<tr><td>提供（公開パラメータ）</td>" + "".join(f"<td>{'○' if r in avail else '×'}</td>" for r in REGIONS) + "</tr>"]
-    rows.append("<tr><td>CloudFormation の種類数</td>" + "".join(
-        f"<td>{len(regions.get(r, {}).get('cfn_types', [])) if isinstance(regions.get(r, {}).get('cfn_types'), list) else '?'}</td>" for r in REGIONS) + "</tr>")
-    mark = {"ok": "○", "ok(denied)": "○", "none": "×", "no-endpoint": "×"}
-    for op in ops:
-        rows.append(f"<tr><td>{op}</td>" + "".join(
-            f"<td>{mark.get(regions.get(r, {}).get('ops', {}).get(op, '-'), regions.get(r, {}).get('ops', {}).get(op, '-'))}</td>" for r in REGIONS) + "</tr>")
-    return f"<table border='1' cellpadding='4' style='border-collapse:collapse;font-size:12px'><tr><th>項目</th>{head}</tr>{''.join(rows)}</table>"
-
-
 FEED_NAMES = {"whats-new": "What's New", "news-blog": "News Blog", "ml-blog": "ML Blog"}
 
 
@@ -585,12 +571,8 @@ LEAD = "AWS の API 差分を見張り、新機能の兆しを見つけました
 
 
 def send(subject, body_text, state, url=None, body_html=None):
-    """body_html を渡したときはそれを HTML 本文に使う。無ければ本文テキストから組む。"""
-    html_body = body_html or (
-        "<div style='font-family:sans-serif;font-size:14px;line-height:1.6'>"
-        + report.linkify(body_text).replace("\n", "<br>")
-        + ("" if url else "<h3>リージョン別の現況</h3>" + region_matrix(state)) + "</div>"
-    )
+    """body_html を渡したときはそれを HTML 本文に使う。無ければ短いお知らせの HTML に組む。"""
+    html_body = body_html or mailview.simple(subject, body_text)
     ses.send_email(
         FromEmailAddress=sender(),
         Destination={"ToAddresses": [MAIL_TO]},
@@ -601,35 +583,10 @@ def send(subject, body_text, state, url=None, body_html=None):
 
 
 def change_mail(summary, timing, direct, url, changes, test):
-    """差分メールの本文。冒頭に決まり文句と要約、URL と確認の時刻などのメタ情報は末尾へまとめる。
-    スクリーンショットを撮って共有しやすいよう、HTML では詳細ページの URL を文字で出さずリンクにする。"""
-    lead = ("[試験] " if test else "") + LEAD
-    NO_PAGE = "詳細ページの作成に失敗したため" if report.enabled() else "詳細ページの置き場を設定していないため"
-    lines = summary.strip().splitlines() or ["変化あり"]
-    arts_text = "".join(f"\n📰 公式の発表（{a['src']}・公開 {a['published']}）：{a['title']}\n"
-                        + (f"{a['stale']}\n" if a.get("stale") else "") + f"{a['link']}\n" for a in direct)
-    meta_text = "".join(f"{k}：{v}\n" for k, v in timing)
-    text = (f"{lead}\n\n{summary.strip()}\n{arts_text}\n----\n{meta_text}"
-            + (f"詳細ページ（図とリージョン別の表）：{url}\n" if url
-               else f"（{NO_PAGE}、差分の原文を下に付けます）\n\n" + "\n".join(changes)[:20000]))
-    esc = html.escape
-    arts_html = "".join(
-        f"<p style='margin:8px 0'>📰 公式の発表（{esc(a['src'])}・公開 {esc(a['published'])}）：<a href='{esc(a['link'])}'>{esc(a['title'])}</a>"
-        + (f"<br>{esc(a['stale'])}" if a.get("stale") else "") + "</p>" for a in direct)
-    meta_html = "<br>".join(f"{esc(k)}：{esc(v)}" for k, v in timing)
-    link_html = (f"<a href='{esc(url)}'>📊 詳細ページを開く（図とリージョン別の表）</a>" if url
-                 else f"{NO_PAGE}、差分の原文を下に付けます。<br>"
-                 + esc("\n".join(changes)[:20000]).replace("\n", "<br>"))
-    body_html = (
-        "<div style='font-family:sans-serif;font-size:14px;line-height:1.6'>"
-        f"<p style='margin:0 0 10px;font-weight:bold;font-size:15px'>🔍 {esc(lead)}</p>"
-        f"<p style='margin:0 0 4px;font-weight:bold;font-size:16px'>{esc(lines[0])}</p>"
-        + report.linkify("\n".join(lines[1:]).strip()).replace("\n", "<br>")
-        + arts_html
-        + "<hr style='border:none;border-top:1px solid #ddd;margin:16px 0 8px'>"
-        f"<p style='margin:0;font-size:12px;color:#666'>{meta_html}<br>{link_html}</p></div>"
-    )
-    return text, body_html
+    """差分メールの本文。スマホの Gmail で読む前提で、要点だけに絞る（見た目と絞り方は mailview.py）。
+    冒頭に決まり文句と見出し、確認の時刻などのメタ情報は末尾へ。詳細ページの URL は文字で出さずリンクにする。"""
+    no_page = "詳細ページの作成に失敗したため" if report.enabled() else "詳細ページの置き場を設定していないため"
+    return mailview.render(summary, direct, timing, url, changes, test, LEAD, no_page)
 
 
 def load_state():
