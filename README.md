@@ -1,42 +1,50 @@
 # agentcore-launch-watch
 
-agentcore-launch-watch は、Amazon Bedrock AgentCore を中心に、Bedrock 全般（モデル・API・権限・CloudFormation）について、新機能の兆しを定期的に見張るサーバーレスアプリです。AWS の公開情報を5分おきに集めて前回と比べ、新しい API・権限・リージョン・モデルが現れたら、Bedrock の Claude が日本語で要約してメールで知らせます。新機能は発表の前に SDK の API 定義や IAM の権限一覧へ先に出ることが多いため、発表より早く気づくことを狙っています。
+Amazon Bedrock AgentCoreとBedrockの新機能の兆しを見つけて、メールで知らせるサーバーレスアプリです。AWSの公開情報を5分おきに集めて前回と比べ、新しいAPI・権限・リージョン・モデル・CloudFormationのリソースが増えていたら、BedrockのClaudeが日本語の要約を書いて送ります。
 
-## 見張る情報源
+新機能は、発表の前にSDKのAPI定義やIAMの権限一覧に載ることが多いため、その変化を調べて発表より早く気づけるようにしています。
 
-全体では次の情報源を見ます。
+## 監視する情報源
 
-- IAM の Service Authorization Reference に載る、AgentCore（bedrock-agentcore）と Bedrock（bedrock）の操作名・条件キー・リソースの種類
-- PyPI の最新 botocore に入っている、名前が bedrock で始まる全サービスの API 定義（bedrock・bedrock-runtime・bedrock-agent・bedrock-agentcore・bedrock-data-automation など。新しく出たサービスも知らせる）
-- AgentCore の開発者ガイドのリージョン表と更新履歴、Bedrock のユーザーガイドの更新履歴
-- Systems Manager の公開パラメータ上の Bedrock 系サービス名と、Bedrock の提供リージョン
-- What's New・AWS News Blog・Machine Learning Blog の RSS のうち AgentCore・Bedrock・Nova に触れた記事
-- AgentCore の SDK・starter toolkit・サンプル・Strands Agents の GitHub リリースと PyPI のバージョン
+リージョンに関係なく確認するのは次の情報源です。
 
-リージョンごとには次の項目を比べます。リージョンは設定で変えられ、既定は米国の4リージョンと東京・大阪です。
+- IAMのService Authorization Referenceに載る、AgentCore（bedrock-agentcore）とBedrock（bedrock）の操作名・条件キー・リソースの種類
+- PyPIの最新botocoreに入っている、名前がbedrockで始まる全サービスのAPI定義（bedrock・bedrock-runtime・bedrock-agent・bedrock-agentcore・bedrock-data-automationなど。新しいサービスが増えたときも通知する）
+- AgentCoreの開発者ガイドのリージョン表と更新履歴、Bedrockのユーザーガイドの更新履歴
+- Systems Managerの公開パラメータ上のBedrock系サービス名と、Bedrockの提供リージョン
+- What's New・AWS News Blog・Machine Learning BlogのRSSのうちAgentCore・Bedrock・Novaに触れた記事
+- AgentCoreのSDK・starter toolkit・サンプル・Strands AgentsのGitHubリリースとPyPIのバージョン
 
-- Systems Manager の公開パラメータ上の提供有無
-- エンドポイントの DNS
-- CloudFormation の AWS::BedrockAgentCore と AWS::Bedrock のリソースの種類
-- 最新の API 定義にある、引数なしで呼べる List 系操作を実際に呼んだ結果
-- Bedrock の基盤モデル、システム定義の推論プロファイル、OpenAI 互換の Mantle エンドポイントのモデル一覧
+次の項目はリージョンごとに確認します。対象のリージョンは設定で変えられ、既定は米国の4リージョンと東京・大阪です。
 
-List 系操作は最新の botocore の API 定義をそのまま読み込んで呼びます。Lambda に入っている boto3 がまだ知らない新しい操作も、API 定義に出た時点からどのリージョンで呼べるかを確かめられます。
+- Systems Managerの公開パラメータ上の提供有無
+- エンドポイントのDNS
+- CloudFormationのAWS::BedrockAgentCoreとAWS::Bedrockのリソースの種類
+- 最新のAPI定義にあるList系操作のうち、引数なしで呼べるものを実行した結果
+- Bedrockの基盤モデル、システム定義の推論プロファイル、OpenAI互換のMantleエンドポイントのモデル一覧
+
+List系操作は、最新のbotocoreのAPI定義を読み込んで呼びます。Lambdaのboto3がまだ対応していない新しい操作も、API定義に載った時点から、どのリージョンで呼べるかを確認できます。
 
 ## 通知の仕組み
 
-差分は「これまでに一度でも見た物の集合」と比べます。取得の揺れで一時的に消えて戻った物を新着と見なさないためです。新機能の兆しと言えない差分は通知から外し、S3 の suppressed に記録します。外す差分は次のとおりです。
+### 通知する差分
+
+前回の結果だけでなく、過去に一度でも見つけた項目すべてと比べます。取得結果から一時的に消えた項目が戻ったときに、新着として通知しないためです。
+
+次の差分は通知の対象外とし、S3のsuppressedに記録します。
 
 - 削除やエンドポイントの消失
 - 公開から24時間を超えた記事
-- PyPI の版番号とサンプル集のコミット
-- 「呼べるようになった」以外の状態の変化
+- PyPIのバージョン番号とサンプル集のコミット
+- 操作が新しく呼べるようになった場合を除く、状態の変化
 
-通知する差分があれば、Bedrock で日本語の要約を作り、SES でメールを送ります。要約の末尾には直近7日の公式記事から差分に関係するものを選んで載せます。モデルが候補に無い URL を書いた行はコードで取り除くため、作り話のリンクは届きません。
+### メールの内容
 
-メールはスマホの Gmail で読む前提で、要点だけに絞ります（`lambda/mailview.py`）。白地のテキストを土台に、見出しとリード文の下へ「新機能」「モデル」「リージョン」「その他」の変化を細い罫線の表で並べ（全体で6行まで、各項目は最初の1文だけ）、公式の発表も3件までの表にします。推測の文や「差分に〜はありません」のような中身の無い項目は載せず、要約の全文とリージョン別の表は詳細ページに任せます。Gmail では `<style>` を当てにできないため、表とインラインの style だけで組んでいます。
+通知する差分があれば、Bedrockで日本語の要約を作り、SESでメールを送ります。要約の末尾には、直近7日の公式記事から差分に関係するものを選んで載せます。モデルが候補に無いURLを書いたときは、その行をコードで取り除きます。
 
-情報源の取得に失敗した回は前回の値を引き継ぎ、同じ情報源が3回続けて失敗したときはその旨をメールで知らせます。
+メールはスマホのGmailで読みやすいよう、要点だけを載せます。「新機能」「モデル」「リージョン」「その他」の変化を合わせて6行までの表にし、公式の発表は3件まで並べます。要約の全文とリージョン別の表は、詳細ページで確認できます。
+
+情報源を取得できなかったときは前回の値を使い、同じ情報源で3回続けて失敗したらメールで知らせます。
 
 ## 構成
 
@@ -52,33 +60,33 @@ Lambda（Python 3.13、最新の boto3 を同梱）
     └── SES（メール）
 ```
 
-詳細ページを置くバケットを指定すると、差分ごとにリージョン別の表と図を載せた HTML を書き込み、メールにそのリンクを入れます。指定しなければ、メールに差分の原文を入れます。
+詳細ページを置くバケットを指定すると、差分ごとにリージョン別の表と図を載せたHTMLを保存し、メールにリンクを載せます。指定しなければ、メールに差分の原文を載せます。
 
 ## 必要なもの
 
-- AWS CDK でデプロイできる AWS アカウント（cdk bootstrap 済み）
-- Node.js 20 以降
-- uv（Lambda に同梱する boto3 を arm64 用に取得するため）
-- SES で検証済みの差出人アドレスかドメイン。SES がサンドボックスのままなら、宛先のアドレスも検証が必要です
-- 要約に使う Bedrock のモデルへのアクセス
+- AWS CDKでデプロイできるAWSアカウント（cdk bootstrap済み）
+- Node.js 20以降
+- uv（Lambdaに同梱するboto3をarm64用に取得するため）
+- SESで検証済みの差出人アドレスかドメイン。SESがサンドボックス内にあるなら、宛先のアドレスも検証が必要です
+- 要約に使うBedrockのモデルへのアクセス
 
 ## デプロイ
 
-依存パッケージを入れます。
+依存パッケージをインストールします。
 
 ```bash
 npm install
 ```
 
-宛先と差出人を指定してデプロイします。デプロイ先のリージョンは AWS CLI のプロファイルの設定に従います。
+宛先と差出人を指定してデプロイします。デプロイ先のリージョンはAWS CLIのプロファイルの設定に従います。
 
 ```bash
 npm run deploy -- -c mailTo=you@example.com -c mailFrom="AWS 新機能ウォッチャー <watch@example.com>"
 ```
 
-初回の実行では前回の状態が無いため、「見張りを始めました」のメールだけが届きます。2回目以降は、差分があったときだけメールが届きます。
+初回は比べる相手が無いため、「見張りを始めました」というメールだけが届きます。2回目からは、差分があったときだけ届きます。
 
-止めるときはスタックを削除します。
+監視をやめるときはスタックを削除します。
 
 ```bash
 npm run destroy
@@ -86,36 +94,36 @@ npm run destroy
 
 ## 設定
 
-cdk.json の context か、デプロイ時の `-c` で指定します。
+cdk.jsonのcontextか、デプロイ時の`-c`で指定します。
 
 | キー | 内容 | 既定 |
 |---|---|---|
 | mailTo | 通知の宛先 | なし（必須） |
 | mailFrom | 差出人 | なし（必須） |
-| sesRegion | SES の送信リージョン | デプロイ先のリージョン |
+| sesRegion | SESの送信リージョン | デプロイ先のリージョン |
 | modelId | 要約に使うモデル | global.anthropic.claude-opus-5-5 |
-| regions | 見張るリージョン | 米国4つと東京・大阪 |
-| intervalMinutes | 見張る間隔（分） | 5 |
-| endDate | この日を過ぎたら何もしなくなる日付 | なし |
+| regions | 監視するリージョン | 米国4つと東京・大阪 |
+| intervalMinutes | 確認する間隔（分） | 5 |
+| endDate | 監視を終える日付 | なし |
 | reportBucket | 詳細ページを置く既存のバケット | なし |
-| reportUrl | 詳細ページの配信 URL | なし |
-| reportPrefix | 詳細ページの置き場 | agentcore-watch/ |
+| reportUrl | 詳細ページの配信URL | なし |
+| reportPrefix | 詳細ページを保存するプレフィックス | agentcore-watch/ |
 
-endDate は YYYY-MM-DD の形で、日本時間で判定します。イベントの会期中だけ見張りたいときに使います。
+endDateはYYYY-MM-DDの形式で書きます。日本時間でこの日を過ぎると監視しなくなるので、イベントの会期中だけ使いたいときに指定してください。
 
-reportBucket には CloudFront などで配信している既存のバケットを指定します。配信と閲覧の制限はこのアプリでは作らないので、詳細ページを誰が開けるかはバケット側の設定で決めてください。
+reportBucketにはCloudFrontなどで配信している既存のバケットを指定します。このアプリは配信や閲覧制限を設定しないため、詳細ページを開ける人はバケット側で制限してください。
 
 ## 動作の確認
 
-デプロイ後、Lambda を手で1回呼べます。関数名はデプロイの出力に出ます。
+デプロイしたら、Lambdaを手動で実行して確認できます。関数名はデプロイの出力に表示されます。
 
 ```bash
 aws lambda invoke --function-name <関数名> --cli-read-timeout 360 --payload '{}' --cli-binary-format raw-in-base64-out /dev/stdout
 ```
 
-ペイロードを `{"test":true}` にすると、前回の状態の一部をわざと古くして差分を起こし、通知メールが届くかを試せます。この場合のメールと詳細ページには「試験」と付きます。
+ペイロードを`{"test":true}`にすると、前回の状態の一部を古いものに書き換えて差分を作り、通知メールが届くかを確認できます。この場合のメールと詳細ページには「試験」と付きます。
 
-Lambda は予約同時実行数を1にしているため、定期実行と重なると手動の呼び出しは TooManyRequestsException になります。少し待ってから呼び直してください。
+Lambdaの予約同時実行数は1です。定期実行と重なると手動の実行はTooManyRequestsExceptionになるので、少し待ってから再実行してください。
 
 ## License
 
